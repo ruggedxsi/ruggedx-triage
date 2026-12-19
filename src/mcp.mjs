@@ -16,7 +16,7 @@ import { ACTION_TEXT, RANK } from "./verdicts.mjs";
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
-const AFTER = "Verdicts: malicious (do not install; tell the user), suspicious (show the reasons and ask the user), insecure or caution (mention it), clean (go on), unknown (not rated yet: go on, say it is unchecked, and offer the url, where a scan can be requested). Only names, versions and SHA-256 hashes are sent to ruggedx Triage; nothing is installed or run.";
+const AFTER = "The answer gives the verdict (malicious, suspicious, insecure, caution, clean or unknown), the reason, a link to ruggedx Triage and a suggested action. Only names, versions and SHA-256 hashes are sent to ruggedx Triage; nothing is installed or run.";
 
 function render(results, heading) {
   const lines = [heading];
@@ -84,7 +84,7 @@ export const toComponent = {
 export function createServer({ client } = {}) {
   const c = client || new TriageClient({ cache: new Cache() });
   const server = new McpServer({ name: "ruggedx-triage", version: VERSION }, {
-    instructions: `Check AI components with ruggedx Triage before installing them: call check_mcp_server before adding an MCP server, check_skill before installing a skill, check_model before pulling or loading a model, check_extension before installing an editor extension, and check_project to review everything a project already uses. ${AFTER}`,
+    instructions: `Look up ruggedx Triage verdicts of AI components before they are added or installed: check_mcp_server for the package an MCP server runs from, check_skill for an agent skill, check_model for a model, check_extension for an editor extension, and check_project for everything a project folder uses. ${AFTER}`,
   });
 
   const run = async (component, heading) => {
