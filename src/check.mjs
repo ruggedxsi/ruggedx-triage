@@ -11,7 +11,7 @@
 //   state       rated | not_scanned | needs_key | invalid | unsupported | error
 //   match       exact | worst-rated | null (worst-rated: no version was pinned, so the worst rated one answers)
 //   rated       the version or commit a worst-rated answer is about
-//   action      refuse | ask | mention | proceed | proceed-unchecked
+//   action      refuse | ask | mention | proceed | proceed-unchecked | retry
 //   findings    with an API key: [{class, severity, count, file}] (names of checks, never content)
 //   sources     where in the project it was found: [{file, line}]
 
