@@ -3,7 +3,7 @@
 import { RANK } from "./verdicts.mjs";
 import { VERSION } from "./client.mjs";
 
-const HOME = "https://github.com/ORG/ruggedx-triage";
+const HOME = "https://github.com/ruggedxsi/ruggedx-triage";
 const order = (a, b) => (RANK[b.verdict] ?? 3) - (RANK[a.verdict] ?? 3) || a.component.localeCompare(b.component);
 const where = (r) => (r.sources && r.sources.length ? r.sources.map((s) => `${s.file}${s.line ? `:${s.line}` : ""}`).join(", ") : "");
 

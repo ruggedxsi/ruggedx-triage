@@ -197,7 +197,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ORG/ruggedx-triage@v0.1.0
+      - uses: ruggedxsi/ruggedx-triage@v0.1.0
         with:
           fail-on: suspicious
           sarif: "true"

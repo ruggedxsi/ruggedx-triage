@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for helping. Issues and pull requests are welcome at https://github.com/ORG/ruggedx-triage.
+Thank you for helping. Issues and pull requests are welcome at https://github.com/ruggedxsi/ruggedx-triage.
 
 ## Ground rules
 

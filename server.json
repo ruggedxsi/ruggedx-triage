@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
-  "name": "io.github.ORG/ruggedx-triage",
+  "name": "io.github.ruggedxsi/ruggedx-triage",
   "title": "ruggedx Triage",
   "description": "Check MCP servers, agent skills, models and editor extensions against ruggedx Triage before installing them.",
-  "repository": { "url": "https://github.com/ORG/ruggedx-triage", "source": "github" },
+  "repository": { "url": "https://github.com/ruggedxsi/ruggedx-triage", "source": "github" },
   "version": "0.1.0",
   "packages": [
     {
