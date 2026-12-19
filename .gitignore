@@ -1,0 +1,4 @@
+node_modules/
+*.sarif
+.ruggedx-triage-cache/
+coverage/

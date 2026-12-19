@@ -1,0 +1,31 @@
+{
+  "name": "ruggedx-triage",
+  "version": "0.1.0",
+  "description": "Check MCP servers, agent skills, models and editor extensions against ruggedx Triage before you install them: an MCP server for AI agents, a CLI and a GitHub Action.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "author": "the ruggedx team <sales@ruggedx.si>",
+  "homepage": "https://github.com/ORG/ruggedx-triage#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/ORG/ruggedx-triage.git" },
+  "bugs": { "url": "https://github.com/ORG/ruggedx-triage/issues" },
+  "mcpName": "io.github.ORG/ruggedx-triage",
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-security", "supply-chain", "skills", "agent", "huggingface", "ollama", "sarif", "github-action"],
+  "engines": { "node": ">=20" },
+  "bin": {
+    "ruggedx-triage": "bin/ruggedx-triage.mjs",
+    "ruggedx-triage-mcp": "bin/ruggedx-triage-mcp.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./mcp": "./src/mcp.mjs"
+  },
+  "files": ["bin/", "src/", "skills/", "action.yml", "README.md", "LICENSE", "NOTICE", "SECURITY.md", "CONTRIBUTING.md", "server.json"],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:live": "RUGGEDX_TRIAGE_LIVE=1 node --test test/live.smoke.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "^3.25.76"
+  }
+}
