@@ -1,0 +1,6 @@
+{
+  // VS Code keeps its servers under "servers", and allows comments
+  "servers": {
+    "b": { "type": "stdio", "command": "uvx", "args": ["--from", "pkg-b==2.0.0", "pkg-b-cmd"] },
+  },
+}

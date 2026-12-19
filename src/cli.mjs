@@ -35,7 +35,7 @@ Components:
 
 Options:
   --json                 the results as JSON
-  --sarif [file]         SARIF 2.1.0 (to the file, or to standard output)
+  --sarif [file.sarif]   SARIF 2.1.0 (to the file, or to standard output); --sarif-file <file> for any name
   --markdown             a Markdown table (as in a GitHub job summary)
   --summary <file>       also append the Markdown table to this file (e.g. $GITHUB_STEP_SUMMARY)
   --fail-on <verdict>    exit 1 when anything is rated this or worse: malicious (default), suspicious, caution, none
@@ -67,6 +67,7 @@ export function parseArgs(argv) {
     else if (x === "--markdown" || x === "--md") o.format = "markdown";
     else if (x === "--sarif") { o.format = "sarif"; if (a[i + 1] && !a[i + 1].startsWith("-") && /\.(?:sarif|json)$/i.test(a[i + 1])) o.sarifFile = a[++i]; }
     else if (x.startsWith("--sarif=")) { o.format = "sarif"; o.sarifFile = x.slice(8); }
+    else if (x === "--sarif-file") { o.format = "sarif"; o.sarifFile = val(); }
     else if (x === "--fail-on") o.fail = val();
     else if (x.startsWith("--fail-on=")) o.fail = x.slice(10);
     else if (x === "--summary") o.summary = val();

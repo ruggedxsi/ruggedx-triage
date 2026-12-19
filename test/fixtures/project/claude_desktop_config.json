@@ -1,0 +1,1 @@
+{ "mcpServers": { "win": { "command": "cmd", "args": ["/c", "npx", "-y", "@acme/win-mcp@0.1.0"] } } }

@@ -1,0 +1,4 @@
+{
+  /* recommended for this workspace */
+  "recommendations": ["Acme.Helper", "acme.pinned@1.0.0"]
+}

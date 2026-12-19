@@ -1,0 +1,90 @@
+name: ruggedx Triage check
+description: Check the MCP servers, agent skills, models and editor extensions a repository uses against ruggedx Triage.
+author: the ruggedx team
+branding:
+  icon: shield
+  color: gray-dark
+
+inputs:
+  path:
+    description: Folder (or files and components, space-separated) to check.
+    required: false
+    default: "."
+  fail-on:
+    description: Fail the job when anything is rated this or worse (malicious, suspicious, caution or none).
+    required: false
+    default: malicious
+  fail-on-error:
+    description: Fail the job when ruggedx Triage could not answer (a rate limit or the network). "true" or "false".
+    required: false
+    default: "false"
+  sarif:
+    description: Upload the findings as SARIF to GitHub code scanning ("true" or "false"; needs security-events write permission).
+    required: false
+    default: "false"
+  sarif-file:
+    description: Where to write the SARIF file.
+    required: false
+    default: ruggedx-triage.sarif
+  key:
+    description: A ruggedx Triage API key (optional; pass it from a secret). Without one the free lookup is used.
+    required: false
+    default: ""
+  node-version:
+    description: Node.js version to run with (20 or later).
+    required: false
+    default: "20"
+
+outputs:
+  sarif-file:
+    description: The SARIF file written.
+    value: ${{ steps.check.outputs.sarif-file }}
+  exit-code:
+    description: The check's exit code (0 passed, 1 something at or above fail-on, 3 Triage could not answer).
+    value: ${{ steps.check.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - id: check
+      shell: bash
+      env:
+        RUGGEDX_TRIAGE_KEY: ${{ inputs.key }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set +e
+        allow=""
+        [ "$INPUT_FAIL_ON_ERROR" = "true" ] || allow="--allow-errors"
+        # the CLI needs no dependencies: it runs straight from the action's own files
+        read -r -a targets <<< "$INPUT_PATH"
+        node "$ACTION_PATH/bin/ruggedx-triage.mjs" check "${targets[@]}" \
+          --sarif-file "$INPUT_SARIF_FILE" --summary "$GITHUB_STEP_SUMMARY" --fail-on "$INPUT_FAIL_ON" --no-cache $allow
+        code=$?
+        echo "sarif-file=$INPUT_SARIF_FILE" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        exit 0
+
+    - if: ${{ inputs.sarif == 'true' && always() }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif-file }}
+        category: ruggedx-triage
+
+    - shell: bash
+      env:
+        CODE: ${{ steps.check.outputs.exit-code }}
+      run: |
+        case "$CODE" in
+          0) echo "ruggedx Triage: passed" ;;
+          1) echo "::error::ruggedx Triage: something is rated at or above the fail-on level (see the job summary)"; exit 1 ;;
+          3) echo "::error::ruggedx Triage could not answer for some components"; exit 1 ;;
+          *) echo "::error::ruggedx Triage: the check did not run (exit $CODE)"; exit 1 ;;
+        esac

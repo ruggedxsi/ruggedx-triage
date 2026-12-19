@@ -1,0 +1,5 @@
+llm:
+  model: openai/gpt-4o
+embeddings:
+  model: acme/embedder
+base_model: huggingface/acme/hf-thing
