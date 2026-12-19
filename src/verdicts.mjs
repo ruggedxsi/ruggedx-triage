@@ -28,7 +28,7 @@ export const ACTION = {
   caution: "mention",
   clean: "proceed",
   unknown: "proceed-unchecked",
-  error: "proceed-unchecked",
+  error: "retry",
 };
 
 export const ACTION_TEXT = {
@@ -36,7 +36,8 @@ export const ACTION_TEXT = {
   ask: "Show the user the reasons and ask before going on.",
   mention: "Go on, and mention the notice to the user.",
   proceed: "Go on.",
-  "proceed-unchecked": "Go on if the user agrees; it is unchecked. A scan can be requested on the ruggedx Triage page linked.",
+  "proceed-unchecked": "Go on. It has not been rated yet: say so, and offer the ruggedx Triage page linked, where a scan can be requested.",
+  retry: "The lookup did not complete: tell the user it is unchecked and try again later before relying on it.",
 };
 
 export function worst(verdicts) {
