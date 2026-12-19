@@ -24,6 +24,7 @@ Usage:
   ruggedx-triage check [<path|component>...] [options]   (no argument: the current folder)
   ruggedx-triage scan <component> [--key <key>]          ask for a scan of something not yet rated (a key from sales)
   ruggedx-triage explain <verdict> [<finding class>...]  what a verdict and its findings mean
+  ruggedx-triage mcp                                     run the MCP server over stdio (for AI agents)
 
 Components:
   npm:<name>[@version]  pypi:<name>[==version]  "npx -y <pkg>"  "uvx <pkg>"   the package an MCP server runs from
@@ -122,6 +123,12 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
       ...(sleep ? { sleep } : {}),
     });
   } catch (e) { err(`ruggedx-triage: ${e.message}`); return 2; }
+
+  if (o.cmd === "mcp") {   // the MCP server over stdio (the same as ruggedx-triage-mcp)
+    const [{ StdioServerTransport }, { createServer }] = await Promise.all([import("@modelcontextprotocol/sdk/server/stdio.js"), import("./mcp.mjs")]);
+    await createServer({ client }).connect(new StdioServerTransport());
+    return null;   // keep running until the client closes standard input
+  }
 
   if (o.cmd === "explain") {
     if (!o.targets.length) { err("ruggedx-triage explain <verdict> [<finding class>...]"); return 2; }

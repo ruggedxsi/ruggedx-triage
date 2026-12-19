@@ -158,3 +158,15 @@ test("the installed command's exit code", async () => {
     assert.match(v.stdout.trim(), /^\d+\.\d+\.\d+$/);
   } finally { await stub.close(); }
 });
+
+test("`ruggedx-triage mcp` serves MCP over stdio", async () => {
+  const p = spawn(process.execPath, [BIN, "mcp"], { env: { ...process.env, RUGGEDX_TRIAGE_NO_CACHE: "1" } });
+  let out = "";
+  p.stdout.on("data", (d) => { out += d; });
+  p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) + "\n");
+  for (let i = 0; i < 100 && !out.includes("\n"); i++) await new Promise((r) => setTimeout(r, 50));
+  p.stdin.end();
+  await new Promise((r) => p.on("close", r));
+  const msg = JSON.parse(out.split("\n")[0]);
+  assert.equal(msg.result.serverInfo.name, "ruggedx-triage");
+});

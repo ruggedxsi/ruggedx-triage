@@ -19,7 +19,7 @@
     ".": "./src/index.mjs",
     "./mcp": "./src/mcp.mjs"
   },
-  "files": ["bin/", "src/", "skills/", "action.yml", "README.md", "LICENSE", "NOTICE", "SECURITY.md", "CONTRIBUTING.md", "server.json"],
+  "files": ["bin/", "src/", "skills/", "action.yml", "README.md", "LICENSE", "NOTICE", "SECURITY.md", "CONTRIBUTING.md", "CHANGELOG.md", "server.json"],
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "test:live": "RUGGEDX_TRIAGE_LIVE=1 node --test test/live.smoke.mjs"

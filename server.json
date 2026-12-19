@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "name": "io.github.ORG/ruggedx-triage",
+  "title": "ruggedx Triage",
+  "description": "Check MCP servers, agent skills, models and editor extensions against ruggedx Triage before installing them.",
+  "repository": { "url": "https://github.com/ORG/ruggedx-triage", "source": "github" },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "ruggedx-triage",
+      "version": "0.1.0",
+      "runtimeHint": "npx",
+      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "transport": { "type": "stdio" },
+      "environmentVariables": [
+        { "name": "RUGGEDX_TRIAGE_KEY", "description": "Optional ruggedx Triage API key (rxs_live_...): findings and editor extensions", "isRequired": false, "isSecret": true }
+      ]
+    }
+  ]
+}
