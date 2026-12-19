@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// The ruggedx Triage MCP server over stdio. Optional: RUGGEDX_TRIAGE_KEY (an API key), RUGGEDX_TRIAGE_URL.
+// The ruggedx Triage MCP server over stdio. Needs RUGGEDX_TRIAGE_KEY (an API key; free with an e-mail sign-up at
+// https://ruggedx.si/triage-account.html), set as "env" in the MCP client config. Optional: RUGGEDX_TRIAGE_URL.
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createServer } from "../src/mcp.mjs";
 

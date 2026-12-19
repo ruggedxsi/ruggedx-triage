@@ -1,12 +1,11 @@
-// The ruggedx Triage client: the two lookups the public API offers, with a short local cache and polite backoff.
+// The ruggedx Triage client: lookups with the ruggedx Triage API key, a short local cache and polite backoff.
 //
-//   Without a key: POST <site>/triage.php?free=lookup {"items": [...]} (1-50 items a call). It answers with the
-//     verdicts the public Triage catalogue shows (verdict, scan date, exact or worst-rated match), never findings.
-//     Limits per network: 30 calls an hour and 200 a day (429 with Retry-After).
-//     Takes: MCP packages (npm, PyPI), GitHub skill folders, a skill file's SHA-256, models on Hugging Face,
-//     ModelScope and the Ollama registry. Not: editor extensions or a model file's SHA-256 (those need a key).
-//   With a key (Authorization: Bearer rxs_live_...): GET <site>/triage.php?api=lookup&... one item a call, with the
-//     findings. The free tier's key: 10 lookups a day (UTC). 60 requests a minute per key (429 with Retry-After).
+//   A key is required (Authorization: Bearer rxs_live_...). A free one, 50 lookups a day (UTC), comes with a free
+//   account (an e-mail sign-up): https://ruggedx.si/triage-account.html. Set it in RUGGEDX_TRIAGE_KEY or pass --key.
+//   GET <site>/triage.php?api=lookup&... one item a call, with the findings behind the verdict. Every call counts
+//     against the key's quota (402 when it is used up), so each distinct item is asked once a run and answers are
+//     cached locally. 60 requests a minute per key (429 with Retry-After).
+//   GET <site>/triage.php?api=usage  the key's quota, used and remaining (does not count as a lookup).
 //   With a key from sales: POST <site>/triage.php?api=scan asks for a scan of something not yet rated.
 //
 // WHAT IS SENT: identifiers only (registry, name, version; owner/repo/folder/commit; hub/model/revision; marketplace,
@@ -19,7 +18,8 @@ import { join } from "node:path";
 import { componentId } from "./refs.mjs";
 
 export const DEFAULT_SITE = "https://ruggedx.si";
-export const FREE_ITEMS_PER_CALL = 50;
+export const SIGNUP_URL = "https://ruggedx.si/triage-account.html";
+export const FREE_LOOKUPS_PER_DAY = 50;
 export const VERSION = "0.1.0";
 const USER_AGENT = `ruggedx-triage-oss/${VERSION}`;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
@@ -45,24 +45,21 @@ export function siteBase(raw = process.env.RUGGEDX_TRIAGE_URL || DEFAULT_SITE) {
   return `${u.origin}${path}`;
 }
 
+// The message shown wherever a key is missing: the command line, the MCP tools and the GitHub Action.
+export function noKeyMessage(where = "cli") {
+  const set = {
+    cli: "then set RUGGEDX_TRIAGE_KEY=rxs_live_... in your environment (or pass --key)",
+    mcp: 'then add it to this MCP server\'s entry in your MCP client config as an environment variable, "env": { "RUGGEDX_TRIAGE_KEY": "rxs_live_..." }, and restart the client',
+    action: "then save it as a repository secret named RUGGEDX_TRIAGE_KEY and pass it to the action: key: ${{ secrets.RUGGEDX_TRIAGE_KEY }}",
+  }[where] || "then set RUGGEDX_TRIAGE_KEY";
+  return `ruggedx Triage needs an API key, and a free one is quick to get: sign up with your e-mail address at ${SIGNUP_URL} and issue a key there (free: ${FREE_LOOKUPS_PER_DAY} lookups a day), ${set}. Only names, versions and SHA-256 hashes are ever sent.`;
+}
+
 export function validKey(k) { return typeof k === "string" && KEY_RE.test(k.trim()); }
 
 // ---- the item shapes ----
 
-// A component -> the free lookup's item, or null when the free lookup does not take it.
-export function freeItem(c) {
-  if (c.type === "mcp") return { service: "mcp", ecosystem: c.ecosystem, name: c.name, version: c.version || null };
-  if (c.type === "skill" && c.sha256) return { service: "skill", content_sha256: c.sha256 };
-  if (c.type === "skill") return { service: "skill", repo: c.repo, path: c.path, commit: c.commit || null };
-  if (c.type === "model" && !c.sha256) {
-    const it = { service: "model", repo: c.repo, revision: c.revision || null };
-    if (c.hub === "modelscope" || c.hub === "ollama") it.hub = c.hub;
-    return it;
-  }
-  return null;
-}
-
-// A component -> the paid API lookup's query string.
+// A component -> the API lookup's query string, or null when the API does not look it up.
 export function apiQuery(c) {
   const q = new URLSearchParams({ api: "lookup" });
   if (c.type === "mcp") { q.set("service", "mcp"); q.set("ecosystem", c.ecosystem); q.set("name", c.name); if (c.version) q.set("version", c.version); }
@@ -157,9 +154,9 @@ function retryAfterMs(res, attempt) {
 }
 
 export class TriageClient {
-  // key: an API key (rxs_live_...), or null for the free lookup only. maxWaitMs: the longest a 429's Retry-After is
-  // waited for; longer than that and the lookup gives up with a rate-limit error instead of waiting (the free
-  // lookup's hourly limit asks for 10 minutes). retries: how many times one request is tried again.
+  // key: an API key (rxs_live_...; RUGGEDX_TRIAGE_KEY by default). Without one, nothing is looked up: lookups answer
+  // with the no-key message. maxWaitMs: the longest a 429's Retry-After is waited for; longer than that and the lookup
+  // gives up with a rate-limit error instead of waiting. retries: how many times one request is tried again.
   constructor({ site, key = process.env.RUGGEDX_TRIAGE_KEY || null, fetchImpl = globalThis.fetch, sleep = sleepReal, cache = null, maxWaitMs = 20000, retries = 3, timeoutMs = 20000 } = {}) {
     this.site = siteBase(site);
     this.key = key ? String(key).trim() : null;
@@ -171,6 +168,8 @@ export class TriageClient {
     this.retries = retries;
     this.timeoutMs = timeoutMs;
     this.rateLimitedUntil = 0;
+    this.spent = 0;            // lookups sent in this run (each counts against the key's quota; cached answers do not)
+    this.lastUsage = null;     // the key's quota as the API last reported it: {plan, quota, used, remaining, period}
   }
 
   async request(url, init = {}) {
@@ -189,7 +188,7 @@ export class TriageClient {
         const wait = retryAfterMs(res, attempt);
         if (attempt < this.retries && wait <= this.maxWaitMs) { await this.sleep(wait); continue; }
         this.rateLimitedUntil = Date.now() + wait;   // no further calls in this run until then: never loop on a 429
-        throw new TriageError(`ruggedx Triage's rate limit was reached (retry after ${Math.ceil(wait / 1000)} s)${this.key ? "" : ". Without a key the free lookup allows 30 calls an hour and 200 a day per network; a free API key: https://ruggedx.si/triage-api.html"}`, { status: 429, retryAfter: Math.ceil(wait / 1000), code: "rate" });
+        throw new TriageError(`ruggedx Triage's rate limit was reached (retry after ${Math.ceil(wait / 1000)} s)`, { status: 429, retryAfter: Math.ceil(wait / 1000), code: "rate" });
       }
       if (res.status >= 500 && attempt < Math.min(2, this.retries)) { await this.sleep(retryAfterMs(res, attempt)); continue; }
       let body = null;
@@ -198,57 +197,75 @@ export class TriageClient {
     }
   }
 
-  // Free lookup of components (any number; 50 a call). -> Map(id -> answer) where answer is the free lookup's item
-  // ({status: "found", verdict, scanned_at, match, rated?} | {status: "unknown"} | {status: "invalid"}).
-  async freeLookup(components) {
+  requireKey(where = "cli") {
+    if (!this.key) throw new TriageError(noKeyMessage(where), { code: "no_key" });
+  }
+
+  // One API lookup. -> {found: false} | {found: true, match?, rated?, rated_count?, result}
+  async apiLookup(c) {
+    this.requireKey();
+    const q = apiQuery(c);
+    if (!q) throw new TriageError("the API does not look this up", { code: "invalid" });
+    const ck = `api|${q}`;
+    const hit = this.cache.get(ck);
+    if (hit) return { ...hit, cached: true };
+    const { status, body } = await this.request(`${this.site}/triage.php?${q}`, { headers: this.authHeaders() });
+    if (status !== 400 && status !== 401 && status !== 402) this.spent++;
+    if (status === 200 && body && typeof body.found === "boolean") { this.cache.set(ck, body); this.cache.save(); return body; }
+    if (status === 400) throw new TriageError(`Triage did not accept this identifier${body && body.message ? `: ${body.message}` : ""}`, { status, code: "invalid" });
+    if (status === 401) throw new TriageError(`the API key was refused (unknown or revoked). Issue a new free key at ${SIGNUP_URL} and set RUGGEDX_TRIAGE_KEY.`, { status, code: "key" });
+    if (status === 402) {
+      if (body && Number.isInteger(body.quota) && Number.isInteger(body.used)) this.lastUsage = { plan: body.plan || null, quota: body.quota, used: body.used, remaining: Math.max(0, body.quota - body.used), period: body.period || null };
+      const msg = body && body.error === "plan" ? (body.message || "this key's plan does not answer this") : `${body && body.message ? body.message : "This key's lookups are used up for now."} Answers already looked up stay in the local cache for an hour.`;
+      throw new TriageError(msg, { status, code: body && body.error === "plan" ? "plan" : "quota" });
+    }
+    throw new TriageError(`the API answered HTTP ${status}`, { status });
+  }
+
+  // Look up many components, spending as few lookups as possible: components that name the same API item are asked
+  // once, cached answers cost nothing, and a used-up quota, a refused key or a long rate limit stops further calls.
+  // -> Map(componentId -> answer | TriageError)
+  async lookupMany(components) {
+    this.requireKey();
     const out = new Map();
-    const ask = [];
+    const byQuery = new Map();   // query string -> [component ids]
     for (const c of components) {
-      const id = componentId(c);
-      const hit = this.cache.get(`free|${id}`);
-      if (hit) out.set(id, { ...hit, cached: true });
-      else if (freeItem(c) && !ask.some((x) => componentId(x) === id)) ask.push(c);
+      const q = apiQuery(c);
+      if (!q) { out.set(componentId(c), new TriageError("the API does not look this up", { code: "invalid" })); continue; }
+      const k = q.toString();
+      if (!byQuery.has(k)) byQuery.set(k, { c, ids: [] });
+      byQuery.get(k).ids.push(componentId(c));
     }
-    for (let i = 0; i < ask.length; i += FREE_ITEMS_PER_CALL) {
-      const part = ask.slice(i, i + FREE_ITEMS_PER_CALL);
-      const { status, body } = await this.request(`${this.site}/triage.php?free=lookup`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ items: part.map(freeItem) }),
-      });
-      if (status !== 200 || !body || body.ok !== true || !Array.isArray(body.items) || body.items.length !== part.length) {
-        throw new TriageError(`the free lookup answered HTTP ${status}${body && body.error ? ` (${body.error})` : ""}`, { status, code: status === 400 ? "invalid" : "error" });
+    let stop = null;
+    for (const { c, ids } of byQuery.values()) {
+      let a;
+      if (stop) a = stop;
+      else {
+        try { a = await this.apiLookup(c); } catch (e) {
+          a = e;
+          if (e instanceof TriageError && (e.code === "rate" || e.code === "quota" || e.code === "key")) stop = e;   // every further call would be refused too
+        }
       }
-      part.forEach((c, k) => {
-        const a = body.items[k] && typeof body.items[k] === "object" ? body.items[k] : { status: "invalid" };
-        const id = componentId(c);
-        out.set(id, a);
-        if (a.status === "found" || a.status === "unknown") this.cache.set(`free|${id}`, a);
-      });
+      for (const id of ids) out.set(id, a);
     }
-    this.cache.save();
     return out;
   }
 
-  // Paid API lookup of one component. -> {found: false} | {found: true, match?, rated?, rated_count?, result}
-  async apiLookup(c) {
-    if (!this.key) throw new TriageError("this lookup needs a ruggedx Triage API key (RUGGEDX_TRIAGE_KEY or --key)", { code: "key" });
-    const q = apiQuery(c);
-    if (!q) throw new TriageError("the API does not look this up", { code: "invalid" });
-    const id = componentId(c);
-    const hit = this.cache.get(`api|${id}`);
-    if (hit) return { ...hit, cached: true };
-    const { status, body } = await this.request(`${this.site}/triage.php?${q}`, { headers: this.authHeaders() });
-    if (status === 200 && body && typeof body.found === "boolean") { this.cache.set(`api|${id}`, body); this.cache.save(); return body; }
-    if (status === 400) throw new TriageError(`Triage did not accept this identifier${body && body.message ? `: ${body.message}` : ""}`, { status, code: "invalid" });
-    if (status === 401) throw new TriageError("the API key was refused (unknown or revoked)", { status, code: "key" });
-    if (status === 402) throw new TriageError(body && body.message ? body.message : "the key's lookup quota is used up", { status, code: "quota" });
-    throw new TriageError(`the API answered HTTP ${status}`, { status });
+  // The key's quota (GET ?api=usage; not counted as a lookup). -> {plan, quota, used, remaining, period} | null
+  async usage() {
+    if (!this.key) return null;
+    try {
+      const { status, body } = await this.request(`${this.site}/triage.php?api=usage`, { headers: this.authHeaders() });
+      if (status === 200 && body && Number.isInteger(body.quota) && Number.isInteger(body.remaining)) {
+        this.lastUsage = { plan: typeof body.plan === "string" ? body.plan : null, quota: body.quota, used: Number.isInteger(body.used) ? body.used : body.quota - body.remaining, remaining: body.remaining, period: typeof body.period === "string" ? body.period : null };
+      }
+    } catch { /* the quota is shown when it can be read; a lookup never fails over it */ }
+    return this.lastUsage;
   }
 
   // Ask for a scan (a key from sales; the free tier's key answers 402 plan). -> the API's answer
   async requestScan(c) {
-    if (!this.key) throw new TriageError("a scan needs a ruggedx Triage API key from sales (sales@ruggedx.si)", { code: "key" });
+    if (!this.key) throw new TriageError(`a scan needs a ruggedx Triage API key from sales (sales@ruggedx.si). ${noKeyMessage("cli")}`, { code: "key" });
     const body = scanBody(c);
     if (!body) throw new TriageError("this cannot be scanned (a SHA-256 is answered from earlier scans only)", { code: "invalid" });
     const r = await this.request(`${this.site}/triage.php?api=scan`, { method: "POST", headers: { ...this.authHeaders(), "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -258,4 +275,11 @@ export class TriageClient {
   }
 
   authHeaders() { return this.key ? { authorization: `Bearer ${this.key}` } : {}; }
+}
+
+// "37 of 50 lookups left today (2026-12-19, UTC)" from the API's usage answer, or "".
+export function usageLine(u) {
+  if (!u || !Number.isInteger(u.quota) || !Number.isInteger(u.remaining)) return "";
+  const when = u.plan === "free" ? ` today${u.period ? ` (${u.period}, UTC)` : ""}` : u.period ? ` in ${u.period}` : "";
+  return `ruggedx Triage API: ${u.remaining} of ${u.quota} lookups left${when}.`;
 }

@@ -9,7 +9,8 @@ Thank you for helping. Issues and pull requests are welcome at https://github.co
   else. `test/privacy.test.mjs` checks this; extend it when you add a new kind of component.
 - **Nothing is executed.** Discovery reads files; it never runs, installs or downloads what it finds. No
   `child_process`, `eval` or dynamic code in `src/`.
-- **Be polite to the service.** Batch free lookups (50 a call), keep the cache, and never retry a 429 in a loop.
+- **Be polite to the service, and to the user's quota.** Every API lookup counts against the user's key (50 a day
+  on the free tier): look each distinct item up once, keep the cache, stop at a 402, and never retry a 429 in a loop.
 - **No new runtime dependencies** without a good reason. The CLI and the Action run on Node.js alone; only the MCP
   server needs `@modelcontextprotocol/sdk` and `zod`.
 
@@ -18,7 +19,7 @@ Thank you for helping. Issues and pull requests are welcome at https://github.co
 ```sh
 npm install
 npm test             # offline, against a local stand-in for ruggedx Triage
-npm run test:live    # one call to the real free lookup; use sparingly
+RUGGEDX_TRIAGE_KEY=rxs_live_... npm run test:live    # five lookups with your own key against the real API; use sparingly
 ```
 
 Tests use `node:test`. Add a fixture under `test/fixtures/` for a new config format or model id pattern, and a case

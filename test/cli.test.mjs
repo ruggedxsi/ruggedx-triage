@@ -5,29 +5,29 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startStub } from "./helpers/stub.mjs";
+import { startStub, rated, KEY as STUB_KEY, SPENT_KEY } from "./helpers/stub.mjs";
 import { main, parseArgs } from "../src/cli.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FX = join(HERE, "fixtures", "project");
 const BIN = join(HERE, "..", "bin", "ruggedx-triage.mjs");
 
-const FREE = {
-  "mcp:npm:@acme/files-mcp@1.2.3": { status: "found", verdict: "malicious", scanned_at: "2026-11-02", match: "exact" },
-  "mcp:npm:acme-mcp@": { status: "found", verdict: "caution", scanned_at: "2026-11-03", match: "worst-rated", rated: "1.0.0" },
-  "mcp:pypi:mcp-thing@0.4.0": { status: "found", verdict: "suspicious", scanned_at: "2026-11-03", match: "exact" },
-  "model:hf:acme/chat-model@": { status: "found", verdict: "clean", scanned_at: "2026-11-04", match: "worst-rated", rated: "c".repeat(40) },
+const API = {
+  "ecosystem=npm&name=@acme/files-mcp&service=mcp&version=1.2.3": rated("malicious", { scanned: "2026-11-02" }),
+  "ecosystem=npm&name=acme-mcp&service=mcp": rated("caution", { scanned: "2026-11-03", match: "worst-rated", rated: "1.0.0" }),
+  "ecosystem=pypi&name=mcp-thing&service=mcp&version=0.4.0": rated("suspicious", { scanned: "2026-11-03" }),
+  "repo=acme/chat-model&service=model": rated("clean", { scanned: "2026-11-04", match: "worst-rated", rated: "c".repeat(40) }),
 };
 
 function sink() { let s = ""; return { write: (x) => { s += x; return true; }, get text() { return s; }, isTTY: false }; }
 async function run(args, stub, extraEnv = {}) {
   const out = sink(), err = sink();
-  const code = await main(args, { stdout: out, stderr: err, env: { RUGGEDX_TRIAGE_URL: stub.url, RUGGEDX_TRIAGE_NO_CACHE: "1", ...extraEnv }, sleep: async () => {}, cwd: FX });
+  const code = await main(args, { stdout: out, stderr: err, env: { RUGGEDX_TRIAGE_URL: stub.url, RUGGEDX_TRIAGE_NO_CACHE: "1", RUGGEDX_TRIAGE_KEY: STUB_KEY, ...extraEnv }, sleep: async () => {}, cwd: FX });
   return { code, out: out.text, err: err.text };
 }
 
 test("exit codes follow --fail-on", async () => {
-  const stub = await startStub({ free: FREE });
+  const stub = await startStub({ api: API });
   try {
     assert.equal((await run(["check", "npm:@acme/files-mcp@1.2.3"], stub)).code, 1, "malicious fails by default");
     assert.equal((await run(["check", "pypi:mcp-thing==0.4.0"], stub)).code, 0, "suspicious passes the default");
@@ -64,7 +64,7 @@ test("Triage not answering exits 3, or 0 with --allow-errors", async () => {
 });
 
 test("--json gives the normalized results", async () => {
-  const stub = await startStub({ free: FREE });
+  const stub = await startStub({ api: API });
   try {
     const r = await run(["check", ".", "--json", "--fail-on", "none"], stub);
     assert.equal(r.code, 0);
@@ -101,7 +101,7 @@ function validateSarif(s) {
 }
 
 test("--sarif is valid SARIF 2.1.0 with the flagged components at their lines", async () => {
-  const stub = await startStub({ free: FREE });
+  const stub = await startStub({ api: API });
   const dir = mkdtempSync(join(tmpdir(), "rxt-sarif-"));
   try {
     const r = await run(["check", ".", "--sarif", "--fail-on", "none"], stub);
@@ -120,13 +120,14 @@ test("--sarif is valid SARIF 2.1.0 with the flagged components at their lines", 
 });
 
 test("--markdown and --summary write the job summary table", async () => {
-  const stub = await startStub({ free: FREE });
+  const stub = await startStub({ api: API });
   const dir = mkdtempSync(join(tmpdir(), "rxt-sum-"));
   try {
     const sum = join(dir, "summary.md");
     const r = await run(["check", "npm:@acme/files-mcp@1.2.3", "--markdown", "--summary", sum, "--fail-on", "none"], stub);
     assert.match(r.out, /\| \*\*malicious\*\* \| \[npm:@acme\/files-mcp@1\.2\.3\]\(/);
     assert.match(readFileSync(sum, "utf8"), /### ruggedx Triage/);
+    assert.match(readFileSync(sum, "utf8"), /lookups left today/);
     assert.match(r.out, /no code, file contents or prompts/);
   } finally { await stub.close(); rmSync(dir, { recursive: true, force: true }); }
 });
@@ -136,21 +137,64 @@ test("the key comes from --key or RUGGEDX_TRIAGE_KEY", async () => {
   try {
     const KEY = `rxs_live_${"ef".repeat(16)}`;
     await run(["check", "vscode:acme.helper@1.0.0"], stub, { RUGGEDX_TRIAGE_KEY: KEY });
-    assert.equal(stub.requests.at(-1).headers.authorization, `Bearer ${KEY}`);
-    await run(["check", "vscode:acme.helper@2.0.0", "--key", KEY.replace("ef", "12")], stub);
-    assert.equal(stub.requests.at(-1).headers.authorization, `Bearer ${KEY.replace("ef", "12")}`);
+    assert.equal(stub.lookups().at(-1).headers.authorization, `Bearer ${KEY}`);
+    await run(["check", "vscode:acme.helper@2.0.0", "--key", KEY.replace("ef", "12")], stub, { RUGGEDX_TRIAGE_KEY: "" });
+    assert.equal(stub.lookups().at(-1).headers.authorization, `Bearer ${KEY.replace("ef", "12")}`);
+  } finally { await stub.close(); }
+});
+
+test("without a key: a friendly message on how to get a free one, exit 2, nothing sent", async () => {
+  const stub = await startStub({ api: API });
+  try {
+    const r = await run(["check", "npm:@acme/files-mcp@1.2.3"], stub, { RUGGEDX_TRIAGE_KEY: "" });
+    assert.equal(r.code, 2);
+    assert.equal(r.out, "");
+    assert.match(r.err, /needs an API key, and a free one is quick to get: sign up with your e-mail address at https:\/\/ruggedx\.si\/triage-account\.html/);
+    assert.match(r.err, /50 lookups a day/);
+    assert.match(r.err, /set RUGGEDX_TRIAGE_KEY=rxs_live_\.\.\. in your environment \(or pass --key\)/);
+    const ci = await run(["check", "."], stub, { RUGGEDX_TRIAGE_KEY: "", GITHUB_ACTIONS: "true" });
+    assert.equal(ci.code, 2);
+    assert.match(ci.err, /repository secret named RUGGEDX_TRIAGE_KEY/);
+    assert.equal(stub.requests.length, 0);
+    const h = await run(["--help"], stub, { RUGGEDX_TRIAGE_KEY: "" });
+    assert.match(h.out, /An API key is required: a free one \(50 lookups a day, e-mail sign-up\) at https:\/\/ruggedx\.si\/triage-account\.html/);
+    const ex = await run(["explain", "suspicious"], stub, { RUGGEDX_TRIAGE_KEY: "" });
+    assert.equal(ex.code, 0, "explaining a verdict needs no key");
+  } finally { await stub.close(); }
+});
+
+test("the remaining quota is shown, and in --json", async () => {
+  const stub = await startStub({ api: API });
+  try {
+    const r = await run(["check", "npm:@acme/files-mcp@1.2.3", "npm:acme-mcp", "--fail-on", "none"], stub);
+    assert.equal(r.code, 0);
+    assert.match(r.err, /ruggedx Triage API: 48 of 50 lookups left today/);
+    const j = JSON.parse((await run(["check", "npm:acme-mcp", "--json", "--fail-on", "none"], stub)).out);
+    assert.deepEqual([j.usage.quota, j.usage.remaining], [50, 47]);
+  } finally { await stub.close(); }
+});
+
+test("402: a used-up quota exits 3 with a clear message, or 0 with --allow-errors", async () => {
+  const stub = await startStub({ api: API });
+  try {
+    const r = await run(["check", "npm:@acme/files-mcp@1.2.3", "npm:acme-mcp"], stub, { RUGGEDX_TRIAGE_KEY: SPENT_KEY });
+    assert.equal(r.code, 3);
+    assert.match(r.err, /could not answer for 2 component\(s\): The free tier's 0 lookups for today .* are used up\. It resets at midnight UTC/);
+    assert.equal(stub.lookups().length, 1);
+    assert.equal((await run(["check", "npm:acme-mcp", "--allow-errors"], stub, { RUGGEDX_TRIAGE_KEY: SPENT_KEY })).code, 0);
   } finally { await stub.close(); }
 });
 
 test("parseArgs", () => {
-  const o = parseArgs(["check", "a", "b", "--json", "--no-details", "--user"]);
-  assert.deepEqual([o.cmd, o.targets, o.format, o.details, o.user], ["check", ["a", "b"], "json", false, true]);
+  const o = parseArgs(["check", "a", "b", "--json", "--user"]);
+  assert.deepEqual([o.cmd, o.targets, o.format, o.user], ["check", ["a", "b"], "json", true]);
+  assert.throws(() => parseArgs(["check", "--api"]), /unknown option/);
 });
 
 test("the installed command's exit code", async () => {
-  const stub = await startStub({ free: FREE });
+  const stub = await startStub({ api: API });
   try {
-    const p = spawn(process.execPath, [BIN, "check", "npm:@acme/files-mcp@1.2.3"], { env: { ...process.env, RUGGEDX_TRIAGE_URL: stub.url, RUGGEDX_TRIAGE_NO_CACHE: "1" } });
+    const p = spawn(process.execPath, [BIN, "check", "npm:@acme/files-mcp@1.2.3"], { env: { ...process.env, RUGGEDX_TRIAGE_URL: stub.url, RUGGEDX_TRIAGE_NO_CACHE: "1", RUGGEDX_TRIAGE_KEY: STUB_KEY } });
     const status = await new Promise((r) => p.on("close", r));
     assert.equal(status, 1, "malicious: exit 1");
     const v = spawnSync(process.execPath, [BIN, "--version"], { encoding: "utf8" });
@@ -159,8 +203,8 @@ test("the installed command's exit code", async () => {
   } finally { await stub.close(); }
 });
 
-test("`ruggedx-triage mcp` serves MCP over stdio", async () => {
-  const p = spawn(process.execPath, [BIN, "mcp"], { env: { ...process.env, RUGGEDX_TRIAGE_NO_CACHE: "1" } });
+test("`ruggedx-triage mcp` serves MCP over stdio, even without a key (its tools then say how to get one)", async () => {
+  const p = spawn(process.execPath, [BIN, "mcp"], { env: { ...process.env, RUGGEDX_TRIAGE_NO_CACHE: "1", RUGGEDX_TRIAGE_KEY: "" } });
   let out = "";
   p.stdout.on("data", (d) => { out += d; });
   p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) + "\n");

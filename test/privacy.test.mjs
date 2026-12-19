@@ -1,5 +1,5 @@
 // What leaves the machine: only identifiers, versions and SHA-256 hashes. These tests check a project's whole run
-// against the stub, with and without a key, and look at every request it received.
+// against the stub and look at every request it received.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -26,8 +26,7 @@ function fixtureLines(dir) {
   return out;
 }
 
-const ALLOWED_ITEM_KEYS = new Set(["service", "ecosystem", "name", "version", "repo", "path", "commit", "content_sha256", "revision", "hub"]);
-const ALLOWED_QUERY_KEYS = new Set(["api", "service", "ecosystem", "name", "version", "repo", "path", "commit", "content_sha256", "revision", "hub", "sha256", "marketplace", "id", "free"]);
+const ALLOWED_QUERY_KEYS = new Set(["api", "service", "ecosystem", "name", "version", "repo", "path", "commit", "content_sha256", "revision", "hub", "sha256", "marketplace", "id"]);
 
 function inspect(requests) {
   const lines = fixtureLines(FX);
@@ -40,41 +39,30 @@ function inspect(requests) {
     assert.ok(!all.includes("token=abc"), "a remote server's URL was sent");
     const u = new URL(r.url, "http://x");
     for (const k of u.searchParams.keys()) assert.ok(ALLOWED_QUERY_KEYS.has(k), `query key ${k}`);
-    if (r.body) {
-      const j = JSON.parse(r.body);
-      assert.deepEqual(Object.keys(j), ["items"]);
-      for (const it of j.items) {
-        for (const [k, v] of Object.entries(it)) {
-          assert.ok(ALLOWED_ITEM_KEYS.has(k), `item key ${k}`);
-          assert.ok(v === null || (typeof v === "string" && v.length <= 214), `item value ${k}`);
-        }
-        if (it.content_sha256) assert.match(it.content_sha256, /^[a-f0-9]{64}$/);
-      }
-    }
+    assert.equal(r.method, "GET", "a lookup sends no body");
+    assert.equal(r.body, "");
+    for (const v of u.searchParams.values()) assert.ok(v.length <= 214, "a query value");
+    if (u.searchParams.get("content_sha256")) assert.match(u.searchParams.get("content_sha256"), /^[a-f0-9]{64}$/);
   }
 }
 
-test("a whole project, free lookup: only identifiers and hashes are sent", async () => {
-  const stub = await startStub();
-  try {
-    const client = new TriageClient({ site: stub.url, key: null, sleep: async () => {} });
-    const results = await checkComponents(discover(FX).components, { client });
-    assert.ok(results.length >= 15);
-    assert.ok(stub.requests.length >= 1);
-    inspect(stub.requests);
-    const items = stub.requests.flatMap((r) => JSON.parse(r.body).items);
-    assert.ok(items.some((it) => it.content_sha256), "the skill went by its hash");
-  } finally { await stub.close(); }
-});
-
-test("a whole project, with a key and the API for everything: still only identifiers and hashes", async () => {
+test("a whole project: only identifiers and hashes are sent, one lookup per distinct item", async () => {
   const stub = await startStub();
   try {
     const client = new TriageClient({ site: stub.url, key: KEY, sleep: async () => {} });
-    await checkComponents(discover(FX).components, { client, preferApi: true });
-    assert.ok(stub.requests.filter((r) => r.url.includes("api=lookup")).length >= 10);
+    const results = await checkComponents(discover(FX).components, { client });
+    assert.ok(results.length >= 15);
+    const lookups = stub.lookups();
+    assert.ok(lookups.length >= 10);
+    assert.equal(new Set(lookups.map((r) => r.url)).size, lookups.length, "no item is asked twice");
     inspect(stub.requests);
+    assert.ok(lookups.some((r) => r.url.includes("content_sha256=")), "the skill went by its hash");
   } finally { await stub.close(); }
+});
+
+test("the keyless free lookup is gone from the code", () => {
+  const src = join(HERE, "..", "src");
+  for (const f of readdirSync(src)) assert.ok(!/free=lookup|freeLookup|freeItem/.test(readFileSync(join(src, f), "utf8")), f);
 });
 
 test("nothing in the source code runs or installs what it checks", () => {

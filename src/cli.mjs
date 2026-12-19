@@ -1,18 +1,18 @@
 // ruggedx-triage: the command line.
 //
 //   ruggedx-triage check [<path|component>...] [--json | --sarif [file] | --markdown] [--fail-on malicious|suspicious|caution|none]
-//                        [--key <key>] [--user] [--no-details] [--api] [--no-cache] [--allow-errors] [--summary <file>]
+//                        [--key <key>] [--user] [--no-cache] [--allow-errors] [--summary <file>]
 //   ruggedx-triage scan <component>            ask for a scan (a key from sales)
 //   ruggedx-triage explain <verdict> [class...]
 //
-// Exit codes: 0 nothing at or above --fail-on; 1 something at or above it; 2 a usage error; 3 ruggedx Triage could
-// not answer for some components (rate limit, network), unless --allow-errors.
+// Exit codes: 0 nothing at or above --fail-on; 1 something at or above it; 2 a usage error (also: no API key); 3
+// ruggedx Triage could not answer for some components (rate limit, used-up quota, network), unless --allow-errors.
 
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseRef, componentId } from "./refs.mjs";
 import { discover } from "./discover.mjs";
-import { TriageClient, TriageError, Cache, VERSION } from "./client.mjs";
+import { TriageClient, TriageError, Cache, VERSION, noKeyMessage, usageLine, SIGNUP_URL, FREE_LOOKUPS_PER_DAY } from "./client.mjs";
 import { checkComponents } from "./check.mjs";
 import { textReport, markdownReport, sarifReport } from "./report.mjs";
 import { failsOn, FAIL_ON } from "./verdicts.mjs";
@@ -31,8 +31,8 @@ Components:
   github:<owner>/<repo>/<folder>[@commit]  a github.com/.../tree/... link     a skill folder on GitHub
   <path to SKILL.md>  skill-sha256:<hex>                                       a skill file (only its SHA-256 is sent)
   hf:<owner>/<name>[@commit]  modelscope:<owner>/<name>  ollama:<name>[:tag]  "ollama pull <name>"   a model
-  model-sha256:<hex>                                                           one model file (needs a key)
-  vscode:<publisher.name>@<version>  openvsx:...  jetbrains:<id>@<version>     an editor extension (needs a key)
+  model-sha256:<hex>                                                           one model file
+  vscode:<publisher.name>@<version>  openvsx:...  jetbrains:<id>@<version>     an editor extension
 
 Options:
   --json                 the results as JSON
@@ -40,23 +40,21 @@ Options:
   --markdown             a Markdown table (as in a GitHub job summary)
   --summary <file>       also append the Markdown table to this file (e.g. $GITHUB_STEP_SUMMARY)
   --fail-on <verdict>    exit 1 when anything is rated this or worse: malicious (default), suspicious, caution, none
-  --key <key>            a ruggedx Triage API key (or the RUGGEDX_TRIAGE_KEY variable); without one, the free lookup
-  --api                  with a key, look everything up with the API (findings for every item; uses the key's quota)
-  --no-details           with a key, do not look up the findings of flagged components
+  --key <key>            your ruggedx Triage API key (or the RUGGEDX_TRIAGE_KEY variable); required for check and scan
   --user                 also read your own MCP configs (Claude Desktop, Claude Code, Cursor, Windsurf) and ~/.claude/skills
   --no-cache             do not read or write the local cache (answers are kept an hour by default)
   --allow-errors         exit 0 even when Triage could not answer for some components
   --url <url>            another Triage site (RUGGEDX_TRIAGE_URL); https only
 
 Only identifiers, versions and SHA-256 hashes are sent. Never code, file contents or prompts; nothing is run.
-Free lookup without a key: 30 calls an hour, 200 a day per network (50 components a call).
-A free API key (10 lookups a day, e-mail sign-up): https://ruggedx.si/triage-api.html  More: sales@ruggedx.si
+An API key is required: a free one (${FREE_LOOKUPS_PER_DAY} lookups a day, e-mail sign-up) at ${SIGNUP_URL}
+Each distinct component is one lookup; answers are cached for an hour. More volume or scans: sales@ruggedx.si
 `;
 
 class UsageError extends Error {}
 
 export function parseArgs(argv) {
-  const o = { cmd: null, targets: [], fail: "malicious", format: "text", sarifFile: null, summary: null, key: null, api: false, details: true, user: false, cache: true, allowErrors: false, url: null, help: false, version: false };
+  const o = { cmd: null, targets: [], fail: "malicious", format: "text", sarifFile: null, summary: null, key: null, user: false, cache: true, allowErrors: false, url: null, help: false, version: false };
   const a = [...argv];
   if (a[0] && !a[0].startsWith("-")) o.cmd = a.shift();
   for (let i = 0; i < a.length; i++) {
@@ -75,8 +73,6 @@ export function parseArgs(argv) {
     else if (x === "--key") o.key = val();
     else if (x.startsWith("--key=")) o.key = x.slice(6);
     else if (x === "--url") o.url = val();
-    else if (x === "--api") o.api = true;
-    else if (x === "--no-details") o.details = false;
     else if (x === "--user") o.user = true;
     else if (x === "--no-cache") o.cache = false;
     else if (x === "--allow-errors") o.allowErrors = true;
@@ -114,21 +110,28 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
   if (o.help || !o.cmd) { (o.help ? out : err)(USAGE); return o.help ? 0 : 2; }
 
   let client;
-  try {
-    client = new TriageClient({
-      site: o.url || env.RUGGEDX_TRIAGE_URL || undefined,
-      key: o.key || env.RUGGEDX_TRIAGE_KEY || null,
-      cache: new Cache({ enabled: o.cache && env.RUGGEDX_TRIAGE_NO_CACHE !== "1" }),
-      ...(fetchImpl ? { fetchImpl } : {}),
-      ...(sleep ? { sleep } : {}),
-    });
-  } catch (e) { err(`ruggedx-triage: ${e.message}`); return 2; }
+  const mkClient = (key) => new TriageClient({
+    site: o.url || env.RUGGEDX_TRIAGE_URL || undefined,
+    key,
+    cache: new Cache({ enabled: o.cache && env.RUGGEDX_TRIAGE_NO_CACHE !== "1" }),
+    ...(fetchImpl ? { fetchImpl } : {}),
+    ...(sleep ? { sleep } : {}),
+  });
+  const key = o.key || env.RUGGEDX_TRIAGE_KEY || null;
 
-  if (o.cmd === "mcp") {   // the MCP server over stdio (the same as ruggedx-triage-mcp)
-    const [{ StdioServerTransport }, { createServer }] = await Promise.all([import("@modelcontextprotocol/sdk/server/stdio.js"), import("./mcp.mjs")]);
-    await createServer({ client }).connect(new StdioServerTransport());
+  if (o.cmd === "mcp") {   // the MCP server over stdio (the same as ruggedx-triage-mcp); without a usable key its tools say how to get one
+    const [{ StdioServerTransport }, { createServer, badKeyMessage }] = await Promise.all([import("@modelcontextprotocol/sdk/server/stdio.js"), import("./mcp.mjs")]);
+    let keyProblem = null;
+    try { client = mkClient(key); } catch (e) {
+      if (!(e instanceof TriageError) || !/key/.test(e.message)) { err(`ruggedx-triage: ${e.message}`); return 2; }
+      keyProblem = badKeyMessage();
+      try { client = mkClient(null); } catch (e2) { err(`ruggedx-triage: ${e2.message}`); return 2; }
+    }
+    await createServer({ client, keyProblem }).connect(new StdioServerTransport());
     return null;   // keep running until the client closes standard input
   }
+
+  try { client = mkClient(key); } catch (e) { err(`ruggedx-triage: ${e.message}`); return 2; }
 
   if (o.cmd === "explain") {
     if (!o.targets.length) { err("ruggedx-triage explain <verdict> [<finding class>...]"); return 2; }
@@ -158,27 +161,31 @@ export async function main(argv, { stdout = process.stdout, stderr = process.std
   }
 
   if (o.cmd !== "check") { err(`ruggedx-triage: unknown command: ${o.cmd}\n\n${USAGE}`); return 2; }
+  if (!client.key) { err(`ruggedx-triage: ${noKeyMessage(env.GITHUB_ACTIONS === "true" ? "action" : "cli")}`); return 2; }
 
   let list, bad;
   try { ({ list, bad } = collect(o.targets, { user: o.user, cwd })); } catch (e) { err(`ruggedx-triage: ${e.message}`); return 2; }
   if (bad.length) { err(`ruggedx-triage: not a path or a component ruggedx Triage rates: ${bad.join(", ")}\n(see ruggedx-triage --help for the forms)`); return 2; }
 
   let results;
-  try { results = await checkComponents(list, { client, details: o.details, preferApi: o.api }); }
-  catch (e) { err(`ruggedx-triage: ${e.message}`); return e instanceof TriageError && e.code === "usage" ? 2 : 3; }
+  try { results = await checkComponents(list, { client }); }
+  catch (e) { err(`ruggedx-triage: ${e.message}`); return e instanceof TriageError && (e.code === "usage" || e.code === "no_key") ? 2 : 3; }
+  const usage = client.lastUsage;
 
-  if (o.format === "json") out(JSON.stringify({ tool: "ruggedx-triage", version: VERSION, site: client.site, results }, null, 2));
+  if (o.format === "json") out(JSON.stringify({ tool: "ruggedx-triage", version: VERSION, site: client.site, ...(usage ? { usage } : {}), results }, null, 2));
   else if (o.format === "markdown") out(markdownReport(results));
   else if (o.format === "sarif") {
     const s = JSON.stringify(sarifReport(results), null, 2);
     if (o.sarifFile) { writeFileSync(o.sarifFile, s + "\n"); err(textReport(results)); }
     else out(s);
   } else out(textReport(results, { color: !!(stdout.isTTY && !env.NO_COLOR) }));
-  if (o.summary) { try { appendFileSync(o.summary, markdownReport(results)); } catch (e) { err(`ruggedx-triage: could not write the summary: ${e.message}`); } }
+  if (usageLine(usage)) err(usageLine(usage));
+  if (o.summary) { try { appendFileSync(o.summary, markdownReport(results) + (usageLine(usage) ? `\n${usageLine(usage)}\n` : "")); } catch (e) { err(`ruggedx-triage: could not write the summary: ${e.message}`); } }
 
   const failed = results.filter((r) => failsOn(r.verdict, o.fail));
   const errors = results.filter((r) => r.state === "error");
   if (failed.length) { err(`ruggedx-triage: ${failed.length} component(s) rated ${o.fail} or worse: ${failed.map((r) => `${r.component} (${r.verdict})`).join(", ")}`); return 1; }
   if (errors.length && !o.allowErrors) { err(`ruggedx-triage: ruggedx Triage could not answer for ${errors.length} component(s): ${errors[0].reason}`); return 3; }
+  if (errors.length) err(`ruggedx-triage: ruggedx Triage could not answer for ${errors.length} component(s): ${errors[0].reason}`);
   return 0;
 }

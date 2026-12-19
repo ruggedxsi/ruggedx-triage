@@ -9,14 +9,14 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { parseRef, mcp, skillFolder, skillText, model, ollama, modelFile, extension, commandToComponent, githubRef, componentId } from "./refs.mjs";
 import { discover } from "./discover.mjs";
-import { TriageClient, Cache, VERSION } from "./client.mjs";
+import { TriageClient, TriageError, Cache, VERSION, noKeyMessage, usageLine, SIGNUP_URL } from "./client.mjs";
 import { checkComponents } from "./check.mjs";
 import { explainVerdict } from "./explain.mjs";
 import { ACTION_TEXT, RANK } from "./verdicts.mjs";
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
-const AFTER = "The answer gives the verdict (malicious, suspicious, insecure, caution, clean or unknown), the reason, a link to ruggedx Triage and a suggested action. Only names, versions and SHA-256 hashes are sent to ruggedx Triage; nothing is installed or run.";
+const AFTER = "The answer gives the verdict (malicious, suspicious, insecure, caution, clean or unknown), the reason, a link to ruggedx Triage and a suggested action. Only names, versions and SHA-256 hashes are sent to ruggedx Triage; nothing is installed or run. Each lookup uses one of the API key's lookups (RUGGEDX_TRIAGE_KEY); without a key the answer says how to get a free one.";
 
 function render(results, heading) {
   const lines = [heading];
@@ -28,15 +28,24 @@ function render(results, heading) {
   return lines.join("\n");
 }
 
-function respond(results, heading) {
+function respond(results, heading, usage = null) {
   const worst = results.reduce((w, r) => (w === null || (RANK[r.verdict] ?? 3) > (RANK[w] ?? 3) ? r.verdict : w), null) || "unknown";
-  const payload = { worst, results };
+  const payload = { worst, results, ...(usage ? { usage } : {}) };
+  const left = usageLine(usage);
   return {
-    content: [{ type: "text", text: `${render(results, heading)}\n\n${JSON.stringify(payload)}` }],
+    content: [{ type: "text", text: `${render(results, heading)}${left ? `\n${left}` : ""}\n\n${JSON.stringify(payload)}` }],
     structuredContent: payload,
   };
 }
 const fail = (message) => ({ isError: true, content: [{ type: "text", text: message }] });
+
+export const badKeyMessage = () => `The RUGGEDX_TRIAGE_KEY set for this MCP server does not look like a ruggedx Triage key (rxs_live_...). ${noKeyMessage("mcp")}`;
+
+// No API key (or one that is not a key): an ordinary answer, not an error, so the agent can pass it on to the user.
+function needsKey(message) {
+  const text = `${message}\nNothing was checked, so treat what you were about to add or install as unchecked: tell the user, and ask whether to go on without the check.`;
+  return { content: [{ type: "text", text }], structuredContent: { worst: "unknown", needs_key: true, message, signup_url: SIGNUP_URL, results: [] } };
+}
 
 function hashFile(p) {
   const st = statSync(p);
@@ -81,16 +90,27 @@ export const toComponent = {
   },
 };
 
-export function createServer({ client } = {}) {
-  const c = client || new TriageClient({ cache: new Cache() });
+// The client: the key comes from RUGGEDX_TRIAGE_KEY, set in the MCP client's config ("env") for this server.
+export function createServer({ client, keyProblem = null } = {}) {
+  let c = client;
+  if (!c) {
+    try { c = new TriageClient({ cache: new Cache() }); } catch (e) {
+      if (!(e instanceof TriageError) || e.code !== "usage" || !/key/.test(e.message)) throw e;
+      keyProblem = badKeyMessage();
+      c = new TriageClient({ key: null, cache: new Cache() });
+    }
+  }
+  const missingKey = () => (keyProblem ? needsKey(keyProblem) : c.key ? null : needsKey(noKeyMessage("mcp")));
   const server = new McpServer({ name: "ruggedx-triage", version: VERSION }, {
     instructions: `Look up ruggedx Triage verdicts of AI components before they are added or installed: check_mcp_server for the package an MCP server runs from, check_skill for an agent skill, check_model for a model, check_extension for an editor extension, and check_project for everything a project folder uses. ${AFTER}`,
   });
 
   const run = async (component, heading) => {
+    const nk = missingKey();
+    if (nk) return nk;
     if (!component) return fail("Could not read that as a component ruggedx Triage rates. See the tool's description for the forms it takes.");
-    const results = await checkComponents([{ component, sources: [] }], { client: c });
-    return respond(results, heading);
+    const results = await checkComponents([{ component, sources: [] }], { client: c, where: "mcp" });
+    return respond(results, heading, c.lastUsage);
   };
 
   server.registerTool("check_mcp_server", {
@@ -119,24 +139,26 @@ export function createServer({ client } = {}) {
     },
     annotations: { title: "Check a skill", ...READ_ONLY },
   }, async (a) => {
+    const nk = missingKey();
+    if (nk) return nk;
     try { return await run(toComponent.skill(a), "ruggedx Triage: skill"); } catch (e) { return fail(e.message); }
   });
 
   server.registerTool("check_model", {
     title: "Check a model with ruggedx Triage",
-    description: `Look up the ruggedx Triage verdict of a model before pulling or loading it: a Hugging Face model ("owner/name", a huggingface.co link), a ModelScope model (hub "modelscope"), an Ollama model ("qwen3:8b", "ollama pull <name>", hub "ollama"), or one model file by its SHA-256 (needs an API key). Give a full 40-digit commit (an Ollama manifest digest) as revision for an exact answer; a branch or tag can move, so without a pin the worst rated revision answers. ${AFTER}`,
+    description: `Look up the ruggedx Triage verdict of a model before pulling or loading it: a Hugging Face model ("owner/name", a huggingface.co link), a ModelScope model (hub "modelscope"), an Ollama model ("qwen3:8b", "ollama pull <name>", hub "ollama"), or one model file by its SHA-256. Give a full 40-digit commit (an Ollama manifest digest) as revision for an exact answer; a branch or tag can move, so without a pin the worst rated revision answers. ${AFTER}`,
     inputSchema: {
       model: z.string().max(300).optional().describe('The model: "owner/name", a link, "ollama:name:tag" or "ollama pull name"'),
       hub: z.enum(["hf", "modelscope", "ollama"]).optional().describe("Where it is published (Hugging Face by default)"),
       revision: z.string().max(100).optional().describe("A full commit (Hugging Face, ModelScope) or the manifest's sha256 digest (Ollama)"),
-      sha256: z.string().max(80).optional().describe("The SHA-256 of one model file (needs an API key)"),
+      sha256: z.string().max(80).optional().describe("The SHA-256 of one model file"),
     },
     annotations: { title: "Check a model", ...READ_ONLY },
   }, async (a) => run(toComponent.model(a), "ruggedx Triage: model"));
 
   server.registerTool("check_extension", {
     title: "Check an editor extension with ruggedx Triage",
-    description: `Look up the ruggedx Triage verdict of an editor extension before installing it: a Visual Studio Marketplace or Open VSX extension ("publisher.name") or a JetBrains plugin id, at an exact version ("publisher.name@1.2.3"). Extension lookups need a ruggedx Triage API key (RUGGEDX_TRIAGE_KEY; free with an e-mail sign-up). ${AFTER}`,
+    description: `Look up the ruggedx Triage verdict of an editor extension before installing it: a Visual Studio Marketplace or Open VSX extension ("publisher.name") or a JetBrains plugin id, at an exact version ("publisher.name@1.2.3"). ${AFTER}`,
     inputSchema: {
       id: z.string().max(200).describe('"publisher.name" or "publisher.name@1.2.3"'),
       version: z.string().max(64).optional().describe("An exact version"),
@@ -154,10 +176,12 @@ export function createServer({ client } = {}) {
     },
     annotations: { title: "Check a project", ...READ_ONLY },
   }, async ({ path, include_user_configs }) => {
+    const nk = missingKey();
+    if (nk) return nk;
     let d;
     try { d = discover(resolve(path), { user: !!include_user_configs }); } catch (e) { return fail(e.message); }
-    const results = await checkComponents(d.components, { client: c });
-    return respond(results, `ruggedx Triage: ${results.length} component(s) in ${path}${d.truncated ? " (the folder is large: only the first 20,000 files were read)" : ""}`);
+    const results = await checkComponents(d.components, { client: c, where: "mcp" });
+    return respond(results, `ruggedx Triage: ${results.length} component(s) in ${path}${d.truncated ? " (the folder is large: only the first 20,000 files were read)" : ""}`, c.lastUsage);
   });
 
   server.registerTool("explain_verdict", {

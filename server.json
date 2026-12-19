@@ -14,7 +14,7 @@
       "packageArguments": [{ "type": "positional", "value": "mcp" }],
       "transport": { "type": "stdio" },
       "environmentVariables": [
-        { "name": "RUGGEDX_TRIAGE_KEY", "description": "Optional ruggedx Triage API key (rxs_live_...): findings and editor extensions", "isRequired": false, "isSecret": true }
+        { "name": "RUGGEDX_TRIAGE_KEY", "description": "Your ruggedx Triage API key (rxs_live_...). Required. A free key (50 lookups a day, e-mail sign-up): https://ruggedx.si/triage-account.html", "isRequired": true, "isSecret": true, "format": "string" }
       ]
     }
   ]

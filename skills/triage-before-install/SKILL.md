@@ -20,7 +20,8 @@ Use the ruggedx Triage MCP tools when they are available:
 | install an editor extension                       | `check_extension`    |
 | review what a project already uses               | `check_project`      |
 
-If the tools are not available, run the command line instead (it needs Node.js 20 or later):
+If the tools are not available, run the command line instead (it needs Node.js 20 or later and a ruggedx Triage
+API key in `RUGGEDX_TRIAGE_KEY`):
 
 ```sh
 npx ruggedx-triage check <component>
@@ -42,6 +43,10 @@ Pin what you can (an exact version, a full commit): the answer is then about exa
   the user can ask for a scan. With a key from sales, `npx ruggedx-triage scan <component>` asks for one.
 - **error** (Triage could not be reached or a limit was hit): tell the user the check did not complete, and ask
   whether to go on unchecked.
+
+If the answer says an API key is needed, nothing was checked. Tell the user that a free key (50 lookups a day) comes
+with an e-mail sign-up at https://ruggedx.si/triage-account.html and is set as `RUGGEDX_TRIAGE_KEY`, and ask whether
+to go on unchecked. Do not sign up or set the key yourself.
 
 A verdict is evidence, not a guarantee: "clean" means no check found anything. Never treat the check as
 permission to skip the user's own review of what a component may access.
