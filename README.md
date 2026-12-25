@@ -75,6 +75,20 @@ how many lookups are left today. When the quota is used up (HTTP 402) it stops a
 (midnight UTC); on a 429 it waits for a short `Retry-After` and gives up on a long one instead of retrying.
 See the [terms of use](https://ruggedx.si/terms.html) and the [API documentation](https://ruggedx.si/triage-api.html).
 
+## Hosted server: nothing to install
+
+The same checks are a hosted MCP server (Streamable HTTP) at `https://ruggedx.si/mcp`, with your key in a header:
+
+```bash
+claude mcp add --transport http ruggedx-triage https://ruggedx.si/mcp --header "Authorization: Bearer rxs_live_..."
+```
+
+```json
+{ "mcpServers": { "ruggedx-triage": { "url": "https://ruggedx.si/mcp", "headers": { "Authorization": "Bearer rxs_live_..." } } } }
+```
+
+More, and the OpenAPI description: [ruggedx.si/triage-agents.html](https://ruggedx.si/triage-agents.html).
+
 ## Install
 
 Node.js 20 or later.
