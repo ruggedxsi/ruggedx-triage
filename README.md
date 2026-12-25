@@ -77,11 +77,14 @@ See the [terms of use](https://ruggedx.si/terms.html) and the [API documentation
 
 ## Hosted server: nothing to install
 
-The same checks are a hosted MCP server (Streamable HTTP) at `https://ruggedx.si/mcp`, with your key in a header:
+The same checks are a hosted MCP server (Streamable HTTP) at `https://ruggedx.si/mcp`. The first check opens a sign-in page
+(a free account, no password), so there is no key to copy:
 
 ```bash
-claude mcp add --transport http ruggedx-triage https://ruggedx.si/mcp --header "Authorization: Bearer rxs_live_..."
+claude mcp add --transport http ruggedx-triage https://ruggedx.si/mcp
 ```
+
+An agent that runs without a person sends a key in a header instead:
 
 ```json
 { "mcpServers": { "ruggedx-triage": { "url": "https://ruggedx.si/mcp", "headers": { "Authorization": "Bearer rxs_live_..." } } } }
